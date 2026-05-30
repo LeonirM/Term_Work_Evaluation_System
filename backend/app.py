@@ -4,16 +4,44 @@ load_dotenv()
 
 from flask import Flask
 from flask_cors import CORS
+import threading
+import time
 from routes.pdf_upload import pdf_upload_bp
 from routes.email_routes import email_bp
 from flask_jwt_extended import JWTManager
+
+def cleanup_old_files():
+    while True:
+        try:
+            now = time.time()
+            for folder in ['instance/uploads', 'instance/outputs']:
+                if os.path.exists(folder):
+                    for filename in os.listdir(folder):
+                        filepath = os.path.join(folder, filename)
+                        # Delete files older than 1 hour (3600 seconds)
+                        if os.path.isfile(filepath) and os.stat(filepath).st_mtime < now - 3600:
+                            try:
+                                os.remove(filepath)
+                            except:
+                                pass
+        except Exception as e:
+            print("Cleanup error:", e)
+        time.sleep(3600)  # Check every hour
 
 def create_app():
     app = Flask(__name__)
     CORS(app, resources={r"/api/*": {"origins": "*"}})
     
-    app.config['JWT_SECRET_KEY'] = 'your-super-secret-jwt-key'  # Change this in production
+    # 1. Reject files larger than 20MB
+    app.config['MAX_CONTENT_LENGTH'] = 20 * 1024 * 1024
+    
+    # 2. Secure JWT Key
+    app.config['JWT_SECRET_KEY'] = os.environ.get('JWT_SECRET_KEY', 'fallback-development-key')
     jwt = JWTManager(app)
+    
+    # 3. Start background file cleanup thread
+    cleanup_thread = threading.Thread(target=cleanup_old_files, daemon=True)
+    cleanup_thread.start()
         
     from routes.auth_routes import auth_bp
     from routes.dashboard_routes import dashboard_bp
