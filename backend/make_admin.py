@@ -1,8 +1,13 @@
 import sys
+import os
 from pymongo import MongoClient
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
 
 # Database connection settings (match with models.py)
-MONGO_URI = 'mongodb://localhost:27017/'
+MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017/")
 DB_NAME = 'dbatu_extractor'
 
 def make_admin(email):
