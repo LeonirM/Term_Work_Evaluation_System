@@ -13,8 +13,8 @@ export default function DataPreview({ data, subjectNames, onGenerate, onCancel, 
     return <div>No data to preview.</div>;
   }
 
-  // Get all unique keys from students data for columns
-  const allKeys = Object.keys(students[0] || {});
+  // Get all unique keys from all students to ensure no columns are missed
+  const allKeys = Array.from(new Set(students.flatMap(s => Object.keys(s || {}))));
   // Filter out some internal or very long keys if necessary, or just show all
   const columns = allKeys.filter(k => k !== 'subjects'); 
 

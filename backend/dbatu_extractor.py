@@ -275,8 +275,8 @@ def generate_excel_report(data, output_path, year='second', semester='III', depa
     # Identify subject codes dynamically
     subject_codes = set()
     for col in df.columns:
-        if " ESE" in col or " Total" in col:
-            subject_codes.add(col.split()[0])
+        if " Grade" in col and col != "Total Grade Points":
+            subject_codes.add(col.split(" Grade")[0])
     subject_codes = sorted(list(subject_codes))
     
     # Structure columns

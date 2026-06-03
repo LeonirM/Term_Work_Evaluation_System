@@ -39,7 +39,10 @@ def create_app():
     app.config['JWT_SECRET_KEY'] = os.environ.get('JWT_SECRET_KEY', 'fallback-development-key')
     jwt = JWTManager(app)
     
-    # 3. Start background file cleanup thread
+    # 3. Disable JSON key sorting to preserve dictionary insertion order
+    app.json.sort_keys = False
+    
+    # 4. Start background file cleanup thread
     cleanup_thread = threading.Thread(target=cleanup_old_files, daemon=True)
     cleanup_thread.start()
         

@@ -150,7 +150,7 @@ def generate_fy_excel_report(data, output_path, year='first', semester='I', depa
     
     subject_codes = set()
     for col in df.columns:
-        if " Grade Point" in col and "Earned" not in col and col != "Total Grade Points":
+        if " Grade" in col and "Point" not in col and col != "Total Grade":
             subject_codes.add(col.split(" Grade")[0])
     subject_codes = sorted(list(subject_codes))
     
