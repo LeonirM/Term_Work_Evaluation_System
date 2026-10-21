@@ -1,6 +1,19 @@
+import os
+import sys
+
+# Ensure backend root directory is in sys.path
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+# pyrefly: ignore [missing-import]
 from flask import Blueprint, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
-from models import history_collection
+try:
+    from models import history_collection
+except ImportError:
+    from backend.models import history_collection
+# pyrefly: ignore [missing-import]
 from bson.objectid import ObjectId
 
 dashboard_bp = Blueprint('dashboard', __name__)
@@ -24,8 +37,13 @@ def delete_history(history_id):
     user_id = get_jwt_identity()
     
     try:
+        try:
+            oid = ObjectId(history_id)
+        except Exception:
+            return jsonify({'error': 'Invalid history ID format'}), 400
+
         result = history_collection.delete_one({
-            '_id': ObjectId(history_id),
+            '_id': oid,
             'user_id': user_id
         })
         

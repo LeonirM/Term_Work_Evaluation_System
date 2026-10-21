@@ -1,20 +1,25 @@
 import os
+import sys
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.base import MIMEBase
 from email.mime.text import MIMEText
 from email import encoders
 from flask import Blueprint, request, jsonify
-from werkzeug.utils import secure_filename
+
+# Ensure backend root directory is in sys.path
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
 
 email_bp = Blueprint('email', __name__)
 
-OUTPUT_FOLDER = 'instance/outputs'
+OUTPUT_FOLDER = os.path.join(BASE_DIR, 'instance', 'outputs')
 
 @email_bp.route('/send', methods=['POST'])
 def send_email():
     try:
-        data = request.json
+        data = request.json or {}
         recipient_email = data.get('email')
         filename = data.get('filename')
         

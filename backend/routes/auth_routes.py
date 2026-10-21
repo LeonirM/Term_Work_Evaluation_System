@@ -1,7 +1,18 @@
+import os
+import sys
+
+# Ensure backend root directory is in sys.path
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import create_access_token, jwt_required, get_jwt_identity
 from flask_bcrypt import Bcrypt
-from models import users_collection
+try:
+    from models import users_collection
+except ImportError:
+    from backend.models import users_collection
 from bson.objectid import ObjectId
 from datetime import timedelta
 
@@ -66,7 +77,10 @@ def login():
 @jwt_required()
 def get_current_user():
     user_id = get_jwt_identity()
-    user = users_collection.find_one({'_id': ObjectId(user_id)}, {'password': 0})
+    try:
+        user = users_collection.find_one({'_id': ObjectId(user_id)}, {'password': 0})
+    except Exception:
+        return jsonify({'error': 'Invalid user token'}), 401
     
     if not user:
         return jsonify({'error': 'User not found'}), 404

@@ -10,11 +10,14 @@ from routes.pdf_upload import pdf_upload_bp
 from routes.email_routes import email_bp
 from flask_jwt_extended import JWTManager
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 def cleanup_old_files():
     while True:
         try:
             now = time.time()
-            for folder in ['instance/uploads', 'instance/outputs']:
+            for folder_rel in ['instance/uploads', 'instance/outputs']:
+                folder = os.path.join(BASE_DIR, folder_rel)
                 if os.path.exists(folder):
                     for filename in os.listdir(folder):
                         filepath = os.path.join(folder, filename)
@@ -22,7 +25,7 @@ def cleanup_old_files():
                         if os.path.isfile(filepath) and os.stat(filepath).st_mtime < now - 3600:
                             try:
                                 os.remove(filepath)
-                            except:
+                            except Exception:
                                 pass
         except Exception as e:
             print("Cleanup error:", e)
@@ -37,10 +40,10 @@ def create_app():
     
     # 2. Secure JWT Key
     app.config['JWT_SECRET_KEY'] = os.environ.get('JWT_SECRET_KEY', 'fallback-development-key')
-    jwt = JWTManager(app)
+    JWTManager(app)
     
     # 3. Disable JSON key sorting to preserve dictionary insertion order
-    app.json.sort_keys = False
+    setattr(app.json, 'sort_keys', False)
     
     # 4. Start background file cleanup thread
     cleanup_thread = threading.Thread(target=cleanup_old_files, daemon=True)

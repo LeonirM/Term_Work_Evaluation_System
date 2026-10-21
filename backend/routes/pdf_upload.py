@@ -1,11 +1,24 @@
 import os
+import sys
+
+# Ensure backend root directory is in sys.path
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
 from flask import Blueprint, request, jsonify, send_file
 from werkzeug.utils import secure_filename
-from pdf_parser import parse_supplementary_pdf, export_to_csv
-from dbatu_extractor import parse_dbatu_pdf as parse_regular, generate_excel_report
-from excel_to_pdf import convert_excel_to_pdf
+try:
+    from pdf_parser import parse_supplementary_pdf
+    from dbatu_extractor import parse_dbatu_pdf as parse_regular, generate_excel_report
+    from excel_to_pdf import convert_excel_to_pdf
+    from models import history_collection
+except ImportError:
+    from backend.pdf_parser import parse_supplementary_pdf
+    from backend.dbatu_extractor import parse_dbatu_pdf as parse_regular, generate_excel_report
+    from backend.excel_to_pdf import convert_excel_to_pdf
+    from backend.models import history_collection
 from flask_jwt_extended import jwt_required, get_jwt_identity
-from models import history_collection
 from datetime import datetime
 
 def record_history(user_id, filename, conv_type, status):
@@ -20,8 +33,9 @@ def record_history(user_id, filename, conv_type, status):
 
 pdf_upload_bp = Blueprint('pdf_upload', __name__)
 
-UPLOAD_FOLDER = 'instance/uploads'
-OUTPUT_FOLDER = 'instance/outputs'
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UPLOAD_FOLDER = os.path.join(BASE_DIR, 'instance', 'uploads')
+OUTPUT_FOLDER = os.path.join(BASE_DIR, 'instance', 'outputs')
 
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(OUTPUT_FOLDER, exist_ok=True)
@@ -37,7 +51,7 @@ def handle_excel_to_pdf():
         return jsonify({'error': 'No selected file'}), 400
         
     if file and (file.filename.lower().endswith('.xlsx') or file.filename.lower().endswith('.xls')):
-        filename = secure_filename(file.filename)
+        filename = secure_filename(file.filename or '')
         filepath = os.path.join(UPLOAD_FOLDER, filename)
         file.save(filepath)
         
@@ -75,7 +89,7 @@ def upload_pdf():
         return jsonify({'error': 'No selected file'}), 400
         
     if file and (file.filename.lower().endswith('.pdf') or file.filename.lower().endswith('.xlsx') or file.filename.lower().endswith('.xls')):
-        filename = secure_filename(file.filename)
+        filename = secure_filename(file.filename or '')
         filepath = os.path.join(UPLOAD_FOLDER, filename)
         file.save(filepath)
         
@@ -163,7 +177,7 @@ def upload_pdf():
                                     cell_text = str(cell.value)
                                     if len(cell_text) > max_length:
                                         max_length = len(cell_text)
-                                except:
+                                except Exception:
                                     pass
                                     
                         adjusted_width = min(max(max_length + 4, 12), 40)
@@ -225,7 +239,7 @@ def preview_data():
         for file in files:
             if not file.filename: continue
             
-            filename = secure_filename(file.filename)
+            filename = secure_filename(file.filename or '')
             filepath = os.path.join(UPLOAD_FOLDER, filename)
             file.save(filepath)
             
@@ -259,6 +273,7 @@ def preview_data():
         return jsonify({'error': f'Failed to process files: {str(e)}'}), 500
 
 @pdf_upload_bp.route('/generate', methods=['POST'])
+@jwt_required(optional=True)
 def generate_from_json():
     try:
         data = request.json
@@ -309,7 +324,7 @@ def generate_from_json():
             pass_c = 0
             fail_c = 0
             for student in students_data:
-                status = str(student.get('status') or student.get('Status') or '').upper()
+                status = str(student.get('status') or student.get('Status') or student.get('Result') or student.get('result') or '').upper()
                 if 'PASS' in status: pass_c += 1
                 elif 'FAIL' in status or 'ATKT' in status: fail_c += 1
 
@@ -328,6 +343,10 @@ def generate_from_json():
         except Exception as db_err:
             print("Failed to save to DB:", db_err)
             
+        user_id = get_jwt_identity()
+        conv_type = 'Excel to Excel' if is_fy_excel else 'PDF to Excel'
+        record_history(user_id, output_filename, conv_type, 'Success')
+
         return send_file(
             output_filepath, 
             as_attachment=True, 

@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import API from '../api';
-import { FiUsers, FiFileText, FiActivity, FiTrash2, FiClock, FiSettings, FiFolder } from 'react-icons/fi';
+import { FiUsers, FiFileText, FiActivity, FiTrash2, FiClock, FiSettings } from 'react-icons/fi';
 import Sidebar from '../components/Sidebar';
 
 export default function AdminDashboard() {
@@ -66,7 +66,7 @@ export default function AdminDashboard() {
             <p style={{ color: 'var(--text-secondary)', fontSize: '16px' }}>Manage users, view system analytics, and monitor activity.</p>
           </div>
           <div style={{ padding: '8px 16px', background: 'var(--primary-light)', color: 'white', borderRadius: '20px', fontSize: '14px', fontWeight: 'bold' }}>
-            Role: {user.role.toUpperCase()}
+            Role: {user?.role ? user.role.toUpperCase() : 'SUPER_ADMIN'}
           </div>
         </div>
 

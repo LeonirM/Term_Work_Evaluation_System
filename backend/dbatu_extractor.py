@@ -1,4 +1,6 @@
+import os
 import re
+import logging
 import pandas as pd
 import pdfplumber
 from openpyxl import Workbook
@@ -6,216 +8,443 @@ from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 from openpyxl.utils.dataframe import dataframe_to_rows
 from openpyxl.utils import get_column_letter
 
+# Set up logger
+logger = logging.getLogger("dbatu_extractor")
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    formatter = logging.Formatter('%(asctime)s [%(levelname)s] %(message)s')
+    handler.setFormatter(formatter)
+    logger.addHandler(handler)
+logger.setLevel(logging.INFO)
+
 DEFAULT_FONT_NAME = 'Times New Roman'
 DEFAULT_FONT_SIZE = 12
 
-def get_closest_subject(x0, subjects):
-    # Find the subject whose header x0 is closest to the given x0
-    closest = None
-    min_dist = float('inf')
-    for subj in subjects:
-        dist = abs(subj['x0'] - x0)
-        if dist < min_dist:
-            min_dist = dist
-            closest = subj['code']
-    return closest
+
+def extract_subject_names_legend(pdf):
+    """
+    Extracts subject codes, names, and credits from the top legend
+    which is typically present on Page 1 of DBATU result PDFs.
+    Format: 'CODE : NAME (Credit :X )'
+    """
+    subject_names = {}
+    subject_credits = {}
+    
+    for page in pdf.pages[:3]:
+        text = page.extract_text()
+        if not text:
+            continue
+        code_pattern = r'(?![0-9]+\s*:)(?![A-Z]+\s*:)[A-Z0-9\-]{4,16}'
+        full_pattern = rf'({code_pattern})\s*:\s*(.*?)(?=\s*(?:{code_pattern}\s*:|Seat No\.|\n\s*EXAMINATION|$))'
+        matches = re.findall(full_pattern, text, re.DOTALL)
+        for code, name in matches:
+            code_clean = code.strip()
+            # Extract credit if present
+            cr_match = re.search(r'\(Credit\s*:\s*(\d+)\s*\)', name)
+            if cr_match:
+                subject_credits[code_clean] = int(cr_match.group(1))
+            name_clean = re.sub(r'\s*\(Credit\s*:\s*\d+\s*\)\s*', '', name).strip()
+            name_clean = name_clean.replace('\ufffd', '-').replace('\n', ' ')
+            if code_clean not in subject_names:
+                subject_names[code_clean] = name_clean
+                
+        if subject_names:
+            break
+            
+    return subject_names, subject_credits
+
+
+def detect_table_structure(page, subject_names):
+    """
+    Analyzes page 1 table header to determine:
+    1. Subject columns and their horizontal center coordinates in visual left-to-right order.
+    2. Vertical evaluation row schema (CA, Theory ESE, Lab ESE, Mid tests, Total, etc.).
+    """
+    words = page.extract_words()
+    if not words:
+        return [], []
+        
+    lines = []
+    for w in sorted(words, key=lambda x: (x['top'], x['x0'])):
+        placed = False
+        for line in lines:
+            if abs(line[0]['top'] - w['top']) <= 3.5:
+                line.append(w)
+                placed = True
+                break
+        if not placed:
+            lines.append([w])
+    for l in lines:
+        l.sort(key=lambda x: x['x0'])
+
+    # Find the line containing subject codes, CREDIT line, and first student PRN
+    subj_line_idx = -1
+    credit_idx = -1
+    first_prn_idx = -1
+    
+    for idx, l in enumerate(lines):
+        txt = " ".join([w['text'] for w in l])
+        if "CREDIT" in txt and credit_idx == -1:
+            credit_idx = idx
+        if re.match(r'^\d{12,16}$', l[0]['text']) and first_prn_idx == -1:
+            first_prn_idx = idx
+        if "Credit" not in txt and "SEMESTER" not in txt and "EXAMINATION" not in txt and subj_line_idx == -1:
+            code_words = [w for w in l if re.match(r'^(?=.*[A-Z])(?=.*\d)[A-Z0-9\-]{4,16}$', w['text'])]
+            if len(code_words) >= 4:
+                subj_line_idx = idx
+
+    if subj_line_idx == -1 or first_prn_idx == -1:
+        return [], []
+
+    # Parse subject columns
+    subjects = []
+    header_subjs = lines[subj_line_idx]
+    next_line = lines[subj_line_idx + 1] if subj_line_idx + 1 < len(lines) else []
+    
+    for w in header_subjs:
+        if re.match(r'^(?=.*[A-Z])(?=.*\d)[A-Z0-9\-]{4,16}$', w['text']):
+            code = w['text']
+            # Check for wrapped suffixes on next line
+            for nw in next_line:
+                if (w['x0'] - 15) <= nw['x0'] <= (w['x1'] + 15) and re.match(r'^[A-Z0-9]{1,3}$', nw['text']):
+                    potential = code + nw['text']
+                    if potential in subject_names or any(k.startswith(potential) for k in subject_names):
+                        code = potential
+                        break
+            # Match to full subject name key if available
+            matched_code = code
+            for sn in subject_names:
+                if sn.startswith(code) or code.startswith(sn):
+                    matched_code = sn
+                    break
+            subjects.append({
+                'code': matched_code,
+                'x0': w['x0'],
+                'x1': w['x1'],
+                'center': (w['x0'] + w['x1']) / 2.0
+            })
+            
+    subjects.sort(key=lambda s: s['center'])
+
+    # Parse vertical schema rows
+    schema = []
+    seen_ese = 0
+    seen_mid = 0
+    start_r = credit_idx + 1 if credit_idx != -1 else subj_line_idx + 2
+    for idx in range(start_r, first_prn_idx):
+        l = lines[idx]
+        left_words = [w['text'] for w in l if w['x0'] < 100]
+        label = " ".join(left_words)
+        row_type = None
+        if "CA TOTAL" in label or "CA INTERNAL" in label:
+            row_type = "CA"
+        elif "EXT TOTAL" in label or "ESE TOTAL" in label:
+            seen_ese += 1
+            row_type = "ESE_THEORY" if seen_ese == 1 else "ESE_LAB"
+        elif "MID INTERNAL" in label:
+            seen_mid += 1
+            row_type = f"MID_{seen_mid}"
+        elif "INT TOTAL" in label:
+            row_type = "INT_TOTAL"
+        elif "TOTAL" in label:
+            row_type = "TOTAL"
+            
+        if row_type:
+            schema.append((row_type, label, l[0]['top']))
+
+    return subjects, schema
+
 
 def parse_dbatu_pdf(file_path, year='second'):
+    """
+    Extracts student records from DBATU result PDFs dynamically and accurately.
+    Supports Semester 4, Semester 6, and other DBATU curriculums.
+    """
+    logger.info(f"Starting extraction for file: {file_path}")
     all_students = []
-    subject_names = {}
     
     with pdfplumber.open(file_path) as pdf:
-        for page in pdf.pages:
-            text = page.extract_text()
-            if text:
-                code_pattern = r'(?![0-9]+\s*:)(?![A-Z]+\s*:)[A-Z0-9\-]{5,16}'
-                full_pattern = rf'({code_pattern})\s*:\s*(.*?)(?=\s*(?:{code_pattern}\s*:|Seat No\.|$))'
-                matches = re.findall(full_pattern, text, re.DOTALL)
-                for code, name in matches:
-                    name = re.sub(r'\s*\(Credit\s*:\s*\d+\s*\)\s*', '', name).strip()
-                    name = name.replace('\ufffd', '-').replace('\n', ' ')
-                    subject_names[code.strip()] = name
-                    
+        total_pages = len(pdf.pages)
+        logger.info(f"Total pages in PDF: {total_pages}")
+        
+        # 1. Subject names legend from Page 1
+        subject_names, subject_credits = extract_subject_names_legend(pdf)
+        logger.info(f"Extracted {len(subject_names)} subjects from legend: {list(subject_names.keys())}")
+        
+        # 2. Detect table columns and evaluation schema from Page 1
+        subjects, schema = detect_table_structure(pdf.pages[0], subject_names)
+        if not subjects or not schema:
+            logger.error("Failed to detect subject columns or schema on Page 1.")
+            return [], {}
+            
+        subject_order = [s['code'] for s in subjects]
+        has_two_mids = any(r[0] == "MID_2" for r in schema)
+        logger.info(f"Mapped {len(subjects)} table columns: {subject_order}")
+        logger.info(f"Detected evaluation row schema: {[r[0] for r in schema]}")
+        
+        def get_subj_for_x(x):
+            best = None
+            min_d = float('inf')
+            for s in subjects:
+                d = abs(s['center'] - x)
+                if d < min_d:
+                    min_d = d
+                    best = s
+            if min_d <= 45.0:
+                return best['code']
+            return None
+
+        # 3. Process every page
+        for p_idx, page in enumerate(pdf.pages):
             words = page.extract_words()
             if not words:
+                logger.warning(f"Page {p_idx + 1}: No words extracted.")
                 continue
                 
-            # Group words into lines based on `top` coordinate
             lines = []
-            words.sort(key=lambda w: w['top'])
-            current_line = []
-            
-            for w in words:
-                if not current_line:
-                    current_line.append(w)
-                else:
-                    if abs(w['top'] - current_line[0]['top']) <= 4:
-                        current_line.append(w)
-                    else:
-                        lines.append(current_line)
-                        current_line = [w]
-            if current_line:
-                lines.append(current_line)
-                
-            # Find subject headers
-            subjects = []
-            for line_idx, line in enumerate(lines):
-                line.sort(key=lambda w: w['x0'])
-                line_text = " ".join([w['text'] for w in line])
-                if "Credit" not in line_text and "SEMESTER" not in line_text:
-                    # Match words that are purely alphanumeric or contain hyphens, contain both letters and digits
-                    # Second year codes might be longer (e.g. up to 16 chars) while Third year are typically shorter (up to 10 chars)
-                    if year in ['third', 'fourth']:
-                        subj_regex = r'^(?=.*[A-Z])(?=.*\d)[A-Z0-9\-]{5,10}$'
-                    else:
-                        subj_regex = r'^(?=.*[A-Z])(?=.*\d)[A-Z0-9\-]{5,16}$'
-                        
-                    subj_words = [w for w in line if re.match(subj_regex, w['text'])]
-                    if len(subj_words) >= 4:
-                        subjects = [{'code': w['text'], 'x0': w['x0'], 'x1': w['x1']} for w in subj_words]
-                        
-                        # Check for truncated suffixes in the format where codes sometimes wrap
-                        # This prevents accidentally appending credit points (e.g. '3') in 3rd/4th year PDFs
-                        if line_idx + 1 < len(lines):
-                            next_line = lines[line_idx + 1]
-                            for subj in subjects:
-                                for nw in next_line:
-                                    # If nw falls within the horizontal bounds of the subject code
-                                    if (subj['x0'] - 15) <= nw['x0'] <= (subj['x1'] + 15) and re.match(r'^[A-Z0-9]{1,3}$', nw['text']):
-                                        potential_code = subj['code'] + nw['text']
-                                        # Validate against extracted subject names to prevent falsely appending credit numbers
-                                        if potential_code in subject_names or any(k.startswith(potential_code) for k in subject_names.keys()):
-                                            subj['code'] = potential_code
-                                            break
-                                        
+            for w in sorted(words, key=lambda x: (x['top'], x['x0'])):
+                placed = False
+                for line in lines:
+                    if abs(line[0]['top'] - w['top']) <= 3.5:
+                        line.append(w)
+                        placed = True
                         break
-            
-            if not subjects:
-                continue
-            
-            # Parse student blocks
-            student_block = []
-            in_block = False
-            
-            for line in lines:
-                line.sort(key=lambda w: w['x0'])
-                line_text = " ".join([w['text'] for w in line])
+                if not placed:
+                    lines.append([w])
+            for l in lines:
+                l.sort(key=lambda x: x['x0'])
                 
-                # Detect PRN line (starts with 12+ digits)
-                if re.match(r'^\d{12,16}', line[0]['text']):
-                    if in_block:
-                        # Process previous block
-                        all_students.append(process_student_block(student_block, subjects))
-                    in_block = True
-                    student_block = [line]
-                elif in_block:
-                    student_block.append(line)
-                    # Detect end of block (Grades line)
-                    if any('/' in w['text'] for w in line) and any(re.match(r'^[A-Z]{2}$', w['text'].split('/')[1] if '/' in w['text'] else '') for w in line):
-                        all_students.append(process_student_block(student_block, subjects))
-                        in_block = False
-                        student_block = []
+            student_starts = []
+            for idx, l in enumerate(lines):
+                if re.match(r'^\d{12,16}$', l[0]['text']):
+                    student_starts.append((idx, l[0]['text'], l[0]['top']))
+                    
+            logger.debug(f"Page {p_idx + 1}: Found {len(student_starts)} student records.")
             
-            if in_block and student_block:
-                all_students.append(process_student_block(student_block, subjects))
+            for s_idx, (l_idx, prn, s_top) in enumerate(student_starts):
+                next_top = student_starts[s_idx + 1][2] if s_idx + 1 < len(student_starts) else 770.0
+                st_words = [w for w in words if s_top <= w['top'] < next_top]
+                
+                # Student PRN line
+                prn_line = lines[l_idx]
+                name_words = []
+                for w in prn_line[1:]:
+                    if re.match(r'^\d{4,5}$', w['text']):
+                        break
+                    name_words.append(w['text'])
+                clean_name = re.sub(r'^\([FM]\)\s*', '', " ".join(name_words)).strip()
+                
+                # Student Result status
+                result = 'UNKNOWN'
+                for w in reversed(prn_line):
+                    if w['text'] in ['PASS', 'FAIL', 'ATKT', 'PROMOTED']:
+                        result = w['text']
+                        break
+                        
+                student = {
+                    'Enrollment No': prn,
+                    'Student Name': clean_name,
+                    'Result': result,
+                    'Page': p_idx + 1
+                }
+                
+                # Extract Right-side metrics: SGPA, Tot.GrP, Credits, Total Marks
+                for w in st_words:
+                    if w['x0'] > 1300:
+                        delta = w['top'] - s_top
+                        txt = w['text']
+                        if re.match(r'^\d+\.\d{2}$', txt):
+                            val = float(txt)
+                            if val <= 10.0 and 'SGPA' not in student and delta < 20:
+                                student['SGPA'] = val
+                            elif val > 10.0 and 'Tot.GrP' not in student:
+                                student['Tot.GrP'] = val
+                        elif re.match(r'^\d{3,4}$', txt) and 'Total Marks' not in student:
+                            if 20 <= delta <= 60:
+                                student['Total Marks'] = int(txt)
+                        elif re.match(r'^\d{2}\.00$', txt) and 'Credits' not in student:
+                            if 20 <= delta <= 40:
+                                student['Credits'] = float(txt)
+                                
+                # Initialize subject fields in preserved left-to-right order
+                for s in subjects:
+                    c = s['code']
+                    student[f"{c} ESE"] = ""
+                    student[f"{c} CA"] = ""
+                    if has_two_mids:
+                        student[f"{c} MID 1"] = ""
+                        student[f"{c} MID 2"] = ""
+                        student[f"{c} INT"] = ""
+                    else:
+                        student[f"{c} MID"] = ""
+                    student[f"{c} Total"] = ""
+                    student[f"{c} Grade"] = ""
+                    
+                # Map marks according to schema row steps (each row ~18.6 pt step)
+                for k, (row_type, label, _) in enumerate(schema):
+                    expected_delta = 10.7 + k * 18.6
+                    row_words = [w for w in st_words if abs((w['top'] - s_top) - expected_delta) <= 7.0 and w['x0'] < 1200]
+                    for w in row_words:
+                        mid_x = (w['x0'] + w['x1']) / 2.0
+                        scode = get_subj_for_x(mid_x)
+                        if not scode:
+                            continue
+                        val = w['text']
+                        if not re.match(r'^(\d{1,3}|AB|ZOO|AOO|AU|\|)$', val):
+                            continue
+                        if val == '|':
+                            continue
+                            
+                        if row_type == "CA":
+                            student[f"{scode} CA"] = val
+                        elif row_type in ["ESE_THEORY", "ESE_LAB"]:
+                            student[f"{scode} ESE"] = val
+                        elif row_type == "MID_1":
+                            if has_two_mids:
+                                student[f"{scode} MID 1"] = val
+                            else:
+                                student[f"{scode} MID"] = val
+                        elif row_type == "MID_2":
+                            student[f"{scode} MID 2"] = val
+                        elif row_type == "INT_TOTAL":
+                            student[f"{scode} INT"] = val
+                        elif row_type == "TOTAL":
+                            student[f"{scode} Total"] = val
 
+                # If has_two_mids: For subjects like MACOEM05D where INT TOTAL was not printed in PDF,
+                # compute INT = MID 1 + MID 2
+                if has_two_mids:
+                    for s in subjects:
+                        c = s['code']
+                        m1 = student.get(f"{c} MID 1", "")
+                        m2 = student.get(f"{c} MID 2", "")
+                        cur_int = student.get(f"{c} INT", "")
+                        if not cur_int and m1.isdigit() and m2.isdigit():
+                            student[f"{c} INT"] = f"{int(m1) + int(m2):03d}"
+
+                # Map Grade row
+                grade_delta = 10.7 + len(schema) * 18.6
+                grade_words = [w for w in st_words if abs((w['top'] - s_top) - grade_delta) <= 8.5 and w['x0'] < 1200]
+                for w in grade_words:
+                    mid_x = (w['x0'] + w['x1']) / 2.0
+                    scode = get_subj_for_x(mid_x)
+                    if not scode:
+                        continue
+                    txt = w['text']
+                    if '/' in txt:
+                        parts = txt.split('/')
+                        grade = parts[1] if len(parts) >= 2 else txt
+                        student[f"{scode} Grade"] = grade
+                    elif txt in ['AU', 'EX', 'AA', 'AB', 'BB', 'BC', 'CC', 'CD', 'DD', 'DE', 'EE', 'FF']:
+                        student[f"{scode} Grade"] = txt
+
+                all_students.append(student)
+
+    logger.info(f"Successfully extracted {len(all_students)} total student records from {total_pages} pages.")
+    
+    # Run automatic validation
+    validation_report = validate_extracted_data(all_students, subjects, subject_names)
+    logger.info("Validation completed. Summary: " + str(validation_report['summary']))
+    
     return all_students, subject_names
 
-def process_student_block(block, subjects):
-    student = {}
-    mark_lines = []
-    
-    prn_line = block[0]
-    student['Enrollment No'] = prn_line[0]['text']
-    
-    # Extract name (words between PRN and college code)
-    name_words = []
-    for w in prn_line[1:]:
-        if re.match(r'^\d{4,5}$', w['text']): # College code
-            break
-        name_words.append(w['text'])
-    student['Student Name'] = " ".join(name_words).replace('(F)', '').strip()
-    
-    # Extract Status (PASS, FAIL, ATKT)
-    for w in reversed(prn_line):
-        if w['text'] in ['PASS', 'FAIL', 'ATKT', 'PROMOTED']:
-            student['Result'] = w['text']
-            break
-    if 'Result' not in student:
-        student['Result'] = 'UNKNOWN'
-        
-    grades_line = None
-    
-    for line in block[1:]:
-        line_text = " ".join([w['text'] for w in line])
-        
-        # Check if it's grades line
-        if any('/' in w['text'] for w in line) and any(re.match(r'^[A-Z]{2}$', w['text'].split('/')[1] if '/' in w['text'] else '') for w in line):
-            grades_line = line
-            break
-            
-        # Check for SGPA and Total Marks in rightmost words
-        for w in reversed(line):
-            if w['x0'] > 1200:
-                if re.match(r'^\d+\.\d{2}$', w['text']):
-                    val = float(w['text'])
-                    if val <= 10.0 and 'SGPA' not in student:
-                        student['SGPA'] = val
-                elif re.match(r'^\d{3,4}$', w['text']) and 'Total Marks' not in student:
-                    student['Total Marks'] = int(w['text'])
-                    
-        # Check if it's a mark line (contains digits, AB, FF, AU, |)
-        mark_words = [w for w in line if re.match(r'^(\d{1,3}|AB|FF|EE|DD|ZOO|EX|AU|\|)$', w['text'])]
-        if len(mark_words) >= 4:
-            mark_lines.append(mark_words)
 
-    # Initialize subject fields
-    for subj in subjects:
-        student[f"{subj['code']} ESE"] = ""
-        student[f"{subj['code']} CA"] = ""
-        student[f"{subj['code']} MID"] = ""
-        student[f"{subj['code']} Total"] = ""
-        student[f"{subj['code']} Grade"] = ""
+def validate_extracted_data(all_students, subjects, subject_names):
+    """
+    Automated data validation verifying record counts, duplicate PRNs,
+    marks integrity, SGPA consistency, and component summation.
+    """
+    total = len(all_students)
+    prns = [s['Enrollment No'] for s in all_students]
+    dups = [p for p in set(prns) if prns.count(p) > 1]
+    unknown_res = [s for s in all_students if s['Result'] == 'UNKNOWN']
+    empty_names = [s for s in all_students if not s.get('Student Name')]
+    missing_totals = [s for s in all_students if 'Total Marks' not in s or not s['Total Marks']]
+    pass_without_sgpa = [s for s in all_students if s['Result'] == 'PASS' and ('SGPA' not in s or not s['SGPA'])]
+    fail_with_sgpa = [s for s in all_students if s['Result'] == 'FAIL' and ('SGPA' in s and s['SGPA'])]
 
-    # Map marks based on number of lines
-    if grades_line:
-        for w in grades_line:
-            if '/' in w['text'] or w['text'] == 'AU':
-                subj_code = get_closest_subject(w['x0'], subjects)
-                if subj_code:
-                    if '/' in w['text']:
-                        parts = w['text'].split('/')
-                        if len(parts) >= 2:
-                            student[f"{subj_code} Grade"] = parts[1]
-                        else:
-                            student[f"{subj_code} Grade"] = w['text']
-                    else:
-                        student[f"{subj_code} Grade"] = w['text']
+    sum_mismatches = []
+    grace_adjustments = []
 
-    if mark_lines:
-        total_line = mark_lines[-1]
-        ese_line = mark_lines[0] if len(mark_lines) > 1 else []
-        ca_line = mark_lines[1] if len(mark_lines) > 2 else []
-        mid_line = mark_lines[2] if len(mark_lines) == 4 else []
-        
-        for w in ese_line:
-            subj_code = get_closest_subject(w['x0'], subjects)
-            if subj_code: student[f"{subj_code} ESE"] = w['text']
-            
-        for w in ca_line:
-            subj_code = get_closest_subject(w['x0'], subjects)
-            if subj_code: student[f"{subj_code} CA"] = w['text']
-            
-        for w in mid_line:
-            subj_code = get_closest_subject(w['x0'], subjects)
-            if subj_code: student[f"{subj_code} MID"] = w['text']
-            
-        for w in total_line:
-            if w['text'] != '|':
-                subj_code = get_closest_subject(w['x0'], subjects)
-                if subj_code: student[f"{subj_code} Total"] = w['text']
+    for s in all_students:
+        for subj in subjects:
+            c = subj['code']
+            tot = s.get(f"{c} Total", "")
+            ese = s.get(f"{c} ESE", "")
+            ca = s.get(f"{c} CA", "")
+            mid = s.get(f"{c} MID", "")
+            mid1 = s.get(f"{c} MID 1", "")
+            mid2 = s.get(f"{c} MID 2", "")
+            int_tot = s.get(f"{c} INT", "")
+            grade = s.get(f"{c} Grade", "")
+
+            if tot and tot.isdigit():
+                tot_num = int(tot)
+                comp_sum = 0
+                has_comp = False
                 
-    return student
+                # Check Second Year format (MID 1, MID 2, INT, ESE)
+                if mid1 or mid2 or int_tot:
+                    if int_tot and int_tot.isdigit():
+                        comp_sum += int(int_tot)
+                        has_comp = True
+                    elif (mid1 and mid1.isdigit()) or (mid2 and mid2.isdigit()):
+                        if mid1 and mid1.isdigit():
+                            comp_sum += int(mid1)
+                        if mid2 and mid2.isdigit():
+                            comp_sum += int(mid2)
+                        has_comp = True
+                    if ese and ese.isdigit():
+                        comp_sum += int(ese)
+                        has_comp = True
+                else:
+                    # Third Year / Lab / CA-only format: Total = ESE + CA + MID
+                    for m in [ese, ca, mid]:
+                        if m and m.isdigit():
+                            comp_sum += int(m)
+                            has_comp = True
+                        
+                if has_comp and comp_sum != tot_num:
+                    diff = tot_num - comp_sum
+                    if 1 <= diff <= 5:
+                        grace_adjustments.append({
+                            'PRN': s['Enrollment No'],
+                            'Student Name': s['Student Name'],
+                            'Subject': c,
+                            'Sum': comp_sum,
+                            'Total': tot_num,
+                            'Grace': diff,
+                            'Grade': grade
+                        })
+                    else:
+                        sum_mismatches.append({
+                            'PRN': s['Enrollment No'],
+                            'Student Name': s['Student Name'],
+                            'Subject': c,
+                            'Sum': comp_sum,
+                            'Total': tot_num
+                        })
+
+    report = {
+        'total_records': total,
+        'duplicate_prns': dups,
+        'unknown_results': len(unknown_res),
+        'empty_names': len(empty_names),
+        'missing_total_marks': len(missing_totals),
+        'pass_without_sgpa': len(pass_without_sgpa),
+        'fail_with_sgpa': len(fail_with_sgpa),
+        'sum_mismatches': sum_mismatches,
+        'grace_adjustments': grace_adjustments,
+        'summary': {
+            'records_extracted': total,
+            'duplicates': len(dups),
+            'sum_mismatches': len(sum_mismatches),
+            'grace_adjustments': len(grace_adjustments),
+            'integrity_status': 'PASSED' if (len(dups) == 0 and len(sum_mismatches) == 0 and len(empty_names) == 0) else 'WARNING'
+        }
+    }
+    return report
+
 
 def add_institute_header(ws, title, year, df, end_column, semester='III', department='COMPUTER SCIENCE & ENGINEERING', academic_year='2025-26', show_overall=False):
     sem = semester.upper().strip()
@@ -253,10 +482,9 @@ def add_institute_header(ws, title, year, df, end_column, semester='III', depart
         else:
             cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
 
+
 def add_institute_footer(ws, end_column):
-    # Calculate footer row by adding 8 to the current max row
     footer_row = ws.max_row + 8
-    
     pos_hod = 2 if end_column >= 3 else 1
     pos_dir = end_column - 1 if end_column >= 3 else end_column
     
@@ -264,28 +492,37 @@ def add_institute_footer(ws, end_column):
     if end_column >= 2:
         ws.cell(row=footer_row, column=pos_dir, value="Director").font = Font(name=DEFAULT_FONT_NAME, size=DEFAULT_FONT_SIZE, bold=True)
 
+
 def generate_excel_report(data, output_path, year='second', semester='III', department='COMPUTER SCIENCE & ENGINEERING', academic_year='2025-26', subject_names=None):
     if subject_names is None:
         subject_names = {}
     if not data:
+        logger.warning("generate_excel_report called with empty data.")
         return
         
     df = pd.DataFrame(data)
     
-    # Identify subject codes dynamically
-    subject_codes = set()
+    # Identify subject codes in original visual table order (not arbitrary alphabetized)
+    subject_codes = []
     for col in df.columns:
         if " Grade" in col and col != "Total Grade Points":
-            subject_codes.add(col.split(" Grade")[0])
-    subject_codes = sorted(list(subject_codes))
+            code = col.split(" Grade")[0]
+            if code not in subject_codes:
+                subject_codes.append(code)
     
-    # Structure columns
+    # Structure columns: Enrollment No, Student Name, then each subject's actual non-empty components, then SGPA, Result, Total Marks
     cols = ['Enrollment No', 'Student Name']
+    possible_comps = ['ESE', 'CA', 'MID 1', 'MID 2', 'MID', 'INT', 'Total', 'Grade']
     for code in subject_codes:
-        cols.extend([f"{code} ESE", f"{code} CA", f"{code} MID", f"{code} Total", f"{code} Grade"])
+        for comp in possible_comps:
+            col_name = f"{code} {comp}"
+            if col_name in df.columns:
+                vals = df[col_name].dropna().astype(str).str.strip()
+                if (vals != "").any():
+                    cols.append(col_name)
     cols.extend(['SGPA', 'Result', 'Total Marks'])
     
-    # Ensure all columns exist
+    # Ensure all columns exist in DataFrame
     for col in cols:
         if col not in df.columns:
             df[col] = ""
@@ -321,9 +558,13 @@ def generate_excel_report(data, output_path, year='second', semester='III', depa
         elif cell.value in ['SGPA', 'Result', 'Total Marks']:
             cell.fill = fill_result
         else:
-            subj = cell.value.split()[0] if cell.value else ""
-            if subj in subject_codes:
-                idx = subject_codes.index(subj)
+            matched_code = None
+            for sc in subject_codes:
+                if cell.value and (cell.value == sc or cell.value.startswith(sc + " ")):
+                    matched_code = sc
+                    break
+            if matched_code:
+                idx = subject_codes.index(matched_code)
                 colors = ["4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47", "9E480E", "997300"]
                 cell.fill = PatternFill(start_color=colors[idx % len(colors)], end_color=colors[idx % len(colors)], fill_type="solid")
             
@@ -348,7 +589,7 @@ def generate_excel_report(data, output_path, year='second', semester='III', depa
     df_passed = df[df['Result'] == 'PASS'].copy()
     if not df_passed.empty and 'SGPA' in df_passed.columns:
         df_passed['SGPA'] = pd.to_numeric(df_passed['SGPA'], errors='coerce')
-        df_toppers = df_passed.sort_values(by='SGPA', ascending=False).head(10)
+        df_toppers = pd.DataFrame(df_passed).sort_values(by='SGPA', ascending=False).head(10)
         
         add_institute_header(ws_toppers, "RESULT ANALYSIS\nList of Toppers", year, df, 5, semester, department, academic_year)
         
@@ -366,7 +607,6 @@ def generate_excel_report(data, output_path, year='second', semester='III', depa
         for row in ws_toppers.iter_rows(min_row=header_row_idx + 1, max_row=ws_toppers.max_row):
              for cell in row:
                   cell.border = border
-                  # Left-align the Enrollment No (Column 2) and Student Name (Column 3)
                   if cell.column in [2, 3]:
                       cell.alignment = Alignment(horizontal='left', vertical='center')
                   else:
@@ -414,7 +654,7 @@ def generate_excel_report(data, output_path, year='second', semester='III', depa
     add_institute_footer(ws_stats, 6)
     
     # -----------------------------
-    # 4. Subject Analysis
+    # 4. Subject Wise Analysis
     # -----------------------------
     ws_sub = wb.create_sheet("subject wise")
     
@@ -454,14 +694,12 @@ def generate_excel_report(data, output_path, year='second', semester='III', depa
         grade_col = f"{code} Grade"
         if grade_col in df.columns:
             grades = df[grade_col].dropna().astype(str).str.strip().str.upper()
-            
             appeared = len(grades[grades != ''])
             if appeared == 0:
                 continue
                 
             counts = {g: 0 for g in grade_list}
             for g in grades:
-                # Handle possible whitespace or weird characters
                 clean_g = ''.join(filter(str.isalpha, g))
                 if clean_g in counts:
                     counts[clean_g] += 1
@@ -472,7 +710,7 @@ def generate_excel_report(data, output_path, year='second', semester='III', depa
             subj_name = subject_names.get(code, "")
             if not subj_name:
                 for k, v in subject_names.items():
-                    if code.startswith(k):
+                    if code.startswith(k) or k.startswith(code):
                         subj_name = v
                         break
             
@@ -494,7 +732,6 @@ def generate_excel_report(data, output_path, year='second', semester='III', depa
                 passed,
                 f"{pass_pct}%"
             ]
-            
             ws_sub.append(row_data)
 
     for row in ws_sub.iter_rows(min_row=header_row_idx + 1, max_row=ws_sub.max_row):
@@ -515,34 +752,25 @@ def generate_excel_report(data, output_path, year='second', semester='III', depa
                 if cell.value is not None:
                     try:
                         cell_text = str(cell.value)
-                        # Ignore massive merged headers (like the 80+ char institute name) 
-                        # so they don't incorrectly stretch Column A
                         if len(cell_text) > max_length and len(cell_text) < 50:
                             max_length = len(cell_text)
-                    except:
+                    except Exception:
                         pass
             
-            # Extra padding to account for Bold fonts and uppercase letters
-            adjusted_width = max_length + 4
-            
-            # Min 16 ensures subject codes like "BTCOC301 ESE" don't get wrapped/cut off
-            # Max 40 prevents any column from becoming unreasonably wide
-            adjusted_width = min(max(adjusted_width, 16), 40)
-            
+            adjusted_width = min(max(max_length + 4, 16), 40)
             sheet.column_dimensions[col_letter].width = adjusted_width
 
     wb.save(output_path)
+    logger.info(f"Report successfully saved to: {output_path}")
     return output_path
+
 
 if __name__ == "__main__":
     import sys
-    if len(sys.argv) > 1:
-        pdf_path = sys.argv[1]
-    else:
-        pdf_path = r"C:\Users\askol\Desktop\newproject\backend\instance\uploads\Bachelor_of_Technology_Computer_Science_and_Engineering_5DECEMBER_2025_-_CR_Report.pdf"
+    pdf_path = sys.argv[1] if len(sys.argv) > 1 else r"instance\uploads\Bachelor_of_Technology_Computer_Science_and_Engineering_4JUNE_2026_-_CR_Report.pdf"
+    output_xlsx = sys.argv[2] if len(sys.argv) > 2 else "final_result.xlsx"
     
-    output_xlsx = "final_result.xlsx"
-    print(f"Parsing PDF: {pdf_path}")
+    print(f"Parsing DBATU PDF: {pdf_path}")
     data, subject_names = parse_dbatu_pdf(pdf_path)
     if data:
         generate_excel_report(data, output_xlsx, subject_names=subject_names)

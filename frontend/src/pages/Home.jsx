@@ -1,8 +1,5 @@
 import { Link } from 'react-router-dom';
-import { 
-  FiFileText, FiGrid, 
-  FiZap, FiShield, FiCloud, FiCheckCircle, FiChevronRight, FiStar
-} from 'react-icons/fi';
+import { FiChevronRight, FiStar } from 'react-icons/fi';
 import { AiOutlineFilePdf, AiOutlineFileExcel, AiOutlinePicture } from 'react-icons/ai';
 
 export default function Home() {

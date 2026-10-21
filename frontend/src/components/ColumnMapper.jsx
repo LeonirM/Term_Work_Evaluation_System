@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { FiX, FiCheck, FiArrowRight } from 'react-icons/fi';
 
 const STANDARD_COLUMNS = [
@@ -82,7 +82,7 @@ export default function ColumnMapper({ currentColumns, onApply, onClose }) {
         </div>
 
         <div style={{ background: 'var(--bg-light)', padding: '16px', borderRadius: '8px', fontSize: '13px', color: 'var(--text-muted)', marginBottom: '24px' }}>
-          <strong>Note:</strong> Subject marks (like "BTCOC301 ESE") are mapped dynamically and do not need to be manually mapped here. Only the core student details are required.
+          <strong>Note:</strong> Subject marks (like &quot;BTCOC301 ESE&quot;) are mapped dynamically and do not need to be manually mapped here. Only the core student details are required.
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>

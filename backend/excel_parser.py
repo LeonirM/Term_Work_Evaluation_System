@@ -14,7 +14,7 @@ def parse_fy_excel(file_path):
     for idx, row in df.iterrows():
         row_str = " ".join([str(cell).lower() for cell in row.values if pd.notna(cell)])
         if "name of student" in row_str:
-            header_row_idx = idx
+            header_row_idx = int(str(idx))
             break
             
     if header_row_idx <= 0:
@@ -23,7 +23,6 @@ def parse_fy_excel(file_path):
     main_header = df.iloc[header_row_idx - 1]
     sub_header = df.iloc[header_row_idx]
     
-    subjects = {}
     subject_names = {}
     col_mapping = {}
     current_subject_code = None
@@ -215,7 +214,7 @@ def generate_fy_excel_report(data, output_path, year='first', semester='I', depa
     df_passed = df[df['Result'] == 'PASS'].copy()
     if not df_passed.empty and 'SGPA' in df_passed.columns:
         df_passed['SGPA'] = pd.to_numeric(df_passed['SGPA'], errors='coerce')
-        df_toppers = df_passed.sort_values(by='SGPA', ascending=False).head(10)
+        df_toppers = pd.DataFrame(df_passed).sort_values(by='SGPA', ascending=False).head(10)
         
         add_institute_header(ws_toppers, "RESULT ANALYSIS\nList of Toppers", year, df, 5, semester, department, academic_year)
         
@@ -349,7 +348,7 @@ def generate_fy_excel_report(data, output_path, year='first', semester='I', depa
                         cell_text = str(cell.value)
                         if len(cell_text) > max_length and len(cell_text) < 50:
                             max_length = len(cell_text)
-                    except:
+                    except Exception:
                         pass
             adjusted_width = min(max(max_length + 4, 16), 40)
             sheet.column_dimensions[col_letter].width = adjusted_width

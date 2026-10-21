@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { FiDownload, FiEdit2, FiSave, FiFilter, FiX, FiMap } from 'react-icons/fi';
 import ColumnMapper from './ColumnMapper';
 
-export default function DataPreview({ data, subjectNames, onGenerate, onCancel, mode }) {
+export default function DataPreview({ data, onGenerate, onCancel, mode }) {
   const [students, setStudents] = useState(data || []);
   const [editingId, setEditingId] = useState(null);
   const [editForm, setEditForm] = useState({});

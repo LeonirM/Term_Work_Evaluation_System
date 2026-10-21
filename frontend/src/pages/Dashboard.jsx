@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { uploadDBATUPDF, uploadExcelToPdf, previewData, generateReport } from '../api';
+import { uploadExcelToPdf, previewData, generateReport } from '../api';
 import Sidebar from '../components/Sidebar';
 import DataPreview from '../components/DataPreview';
 import ShareModal from '../components/ShareModal';
-import { FiUploadCloud, FiFileText, FiSettings, FiArrowRight, FiFile, FiCheck, FiX, FiEye } from 'react-icons/fi';
+import { FiUploadCloud, FiFileText, FiSettings, FiArrowRight, FiFile, FiCheck, FiX } from 'react-icons/fi';
 
 export default function Dashboard() {
   const location = useLocation();
@@ -154,7 +154,9 @@ export default function Dashboard() {
         try {
             const json = JSON.parse(text);
             errMsg = json.error || errMsg;
-        } catch(e) {}
+        } catch (_e) {
+            // Keep default errMsg if text is not JSON
+        }
       } else {
         errMsg = err.response?.data?.error || err.message || errMsg;
       }

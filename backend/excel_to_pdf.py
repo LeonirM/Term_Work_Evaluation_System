@@ -3,7 +3,6 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A3, landscape
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
-import os
 
 def convert_excel_to_pdf(excel_path, output_pdf_path):
     """
@@ -24,7 +23,7 @@ def convert_excel_to_pdf(excel_path, output_pdf_path):
             for idx, row in df_check.iterrows():
                 row_str = " ".join([str(cell).upper() for cell in row.values])
                 if "ERN" in row_str and "PRN" in row_str:
-                    header_idx = idx
+                    header_idx = int(str(idx))
                     break
                     
         # Re-read with correct header

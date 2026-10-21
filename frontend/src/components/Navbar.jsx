@@ -35,7 +35,7 @@ export default function Navbar() {
               <div style={{ width: '32px', height: '32px', borderRadius: '50%', background: 'var(--primary-light)', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 <FiUser size={16} />
               </div>
-              {user.name.split(' ')[0]}
+              {user?.name ? user.name.split(' ')[0] : 'User'}
             </Link>
             <button onClick={handleLogout} className="btn btn-outline" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <FiLogOut size={16} /> Logout

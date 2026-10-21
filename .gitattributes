@@ -1,0 +1,15 @@
+# Auto detect text files and perform LF normalization
+* text=auto
+
+# Python, JS, JSX, CSS, HTML, JSON, Markdown should use LF in git
+*.py text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+
+# Batch files must use CRLF for Windows CMD
+*.bat text eol=crlf
+*.cmd text eol=crlf

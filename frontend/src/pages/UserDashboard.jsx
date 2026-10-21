@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import API from '../api';
-import { FiDownload, FiTrash2, FiClock, FiFileText, FiActivity } from 'react-icons/fi';
+import { FiTrash2, FiClock, FiFileText, FiActivity } from 'react-icons/fi';
 import Sidebar from '../components/Sidebar';
 
 export default function UserDashboard() {
@@ -54,7 +54,7 @@ export default function UserDashboard() {
       <Sidebar />
       <div className="dashboard-main">
         <div style={{ marginBottom: '40px' }}>
-          <h2 style={{ fontSize: '32px', marginBottom: '8px' }}>Welcome back, <span className="text-gradient">{user.name.split(' ')[0]}</span></h2>
+          <h2 style={{ fontSize: '32px', marginBottom: '8px' }}>Welcome back, <span className="text-gradient">{user?.name ? user.name.split(' ')[0] : 'User'}</span></h2>
           <p style={{ color: 'var(--text-secondary)', fontSize: '16px' }}>Here is a summary of your workspace and recent activity.</p>
         </div>
         
